@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+build/
+*.log
+/packaging/Output/
+/packaging/runtime/
+.env
+.env.*
+config.toml
+state.json
+wifi-hotspots*.json
