@@ -15,6 +15,9 @@ import pytest
     "test_invalid_interval_does_not_save",
     "test_external_changes_are_preserved",
     "test_import_export_through_settings_widgets",
+    "test_password_export_reads_saved_keys_and_keeps_sender_state",
+    "test_cancel_export_never_reads_saved_credentials",
+    "test_missing_password_does_not_write_partial_export",
 ])
 def test_native_settings_flow(scenario: str) -> None:
     cases = Path(__file__).with_name("settings_ui_cases.py")

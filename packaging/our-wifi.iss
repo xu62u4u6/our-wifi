@@ -3,7 +3,7 @@
 ; Setup.exe is unsigned; the bundled official Python retains its signature.
 
 #define AppName "「我們的」WiFi"
-#define AppVersion "0.3.0"
+#define AppVersion "0.3.1"
 #define ExeName "Runtime\pythonw.exe"
 
 [Setup]

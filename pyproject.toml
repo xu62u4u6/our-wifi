@@ -1,6 +1,6 @@
 [project]
 name = "our-wifi"
-version = "0.3.0"
+version = "0.3.1"
 description = "「我們的」WiFi：常駐系統匣，偵測同事熱點並手動切換"
 readme = "README.md"
 requires-python = ">=3.12"

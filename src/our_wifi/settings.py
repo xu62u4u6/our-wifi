@@ -10,11 +10,12 @@ from tkinter import filedialog, messagebox, ttk
 from PIL import ImageTk
 
 from our_wifi.branding import APP_NAME, make_icon_image
+from our_wifi.backend import get_backend
 
 from our_wifi.config import (
     Config, ConfigError, Hotspot, MIN_POLL_INTERVAL_SEC, config_path,
     ensure_config_file, export_hotspots, import_hotspots, parse_config,
-    save_config, serialize_config,
+    resolve_export_passwords, save_config, serialize_config,
 )
 
 
@@ -93,6 +94,7 @@ class SettingsWindow(tk.Tk):
         self.original = parse_config(self.original_text)
         self.hotspots = list(self.original.hotspots)
         self.interval = tk.StringVar(value=str(self.original.poll_interval_sec))
+        self.include_passwords = tk.BooleanVar(value=True)
         style = ttk.Style(self)
         if "vista" in style.theme_names():
             style.theme_use("vista")
@@ -137,11 +139,12 @@ class SettingsWindow(tk.Tk):
         ttk.Label(options, text="掃描間隔（秒）").pack(side="left")
         ttk.Spinbox(options, from_=MIN_POLL_INTERVAL_SEC, to=3600, textvariable=self.interval, width=7).pack(side="left", padx=8)
         ttk.Button(options, text="匯出共用清單…", command=self._export).pack(side="right")
+        ttk.Checkbutton(options, text="包含密碼", variable=self.include_passwords).pack(side="right", padx=8)
         ttk.Button(options, text="匯入共用清單…", command=self._import).pack(side="right", padx=8)
         ttk.Separator(body).grid(row=6, column=0, sticky="ew", pady=18)
         footer = ttk.Frame(body)
         footer.grid(row=7, column=0, sticky="ew")
-        ttk.Label(footer, text="共用清單只包含名稱與 SSID，不含密碼。", foreground="#555555").pack(side="left")
+        ttk.Label(footer, text="包含密碼的匯出檔請妥善保管。", foreground="#555555").pack(side="left")
         ttk.Button(footer, text="儲存並套用", command=self._save).pack(side="right")
         ttk.Button(footer, text="取消", command=self._close).pack(side="right", padx=8)
         self.protocol("WM_DELETE_WINDOW", self._close)
@@ -232,12 +235,27 @@ class SettingsWindow(tk.Tk):
             self._refresh()
 
     def _export(self) -> None:
-        filename = filedialog.asksaveasfilename(parent=self, title="匯出共用熱點清單", defaultextension=".json", initialfile="wifi-hotspots.json", filetypes=[("JSON 清單", "*.json")])
-        if filename:
-            try:
-                Path(filename).write_text(export_hotspots(self._config()), encoding="utf-8")
-            except (OSError, ValueError) as error:
-                messagebox.showerror("匯出失敗", str(error), parent=self)
+        include_passwords = self.include_passwords.get()
+        title = "匯出熱點清單（含密碼）" if include_passwords else "匯出熱點名稱清單"
+        filename = filedialog.asksaveasfilename(parent=self, title=title, defaultextension=".json", initialfile="wifi-hotspots.json", filetypes=[("JSON 清單", "*.json")])
+        if not filename:
+            return
+        backend = None
+        try:
+            config = self._config()
+            if include_passwords and any(not hotspot.password for hotspot in config.hotspots):
+                try:
+                    backend = get_backend()
+                except OSError:
+                    raise ConfigError("無法讀取 Windows 已儲存密碼，請先在熱點設定填入密碼。") from None
+                config = resolve_export_passwords(config, backend.get_saved_password)
+            text = export_hotspots(config, include_passwords=include_passwords)
+            Path(filename).write_text(text, encoding="utf-8")
+        except (OSError, ValueError) as error:
+            messagebox.showerror("匯出失敗", str(error), parent=self)
+        finally:
+            if backend is not None:
+                backend.close()
 
     def _save(self) -> None:
         try:

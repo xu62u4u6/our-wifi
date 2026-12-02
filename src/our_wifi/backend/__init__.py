@@ -45,6 +45,14 @@ class WifiBackend(Protocol):
         """
         ...
 
+    def get_saved_password(self, ssid: str) -> str | None:
+        """Read the saved personal-network password when Windows permits it."""
+        ...
+
+    def close(self) -> None:
+        """Release the backend's operating-system resources."""
+        ...
+
 
 def get_backend() -> WifiBackend:
     if sys.platform == "win32":

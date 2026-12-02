@@ -8,6 +8,7 @@ import sys
 import tempfile
 import tomllib
 from dataclasses import dataclass, field
+from collections.abc import Callable
 from pathlib import Path
 
 DEFAULT_POLL_INTERVAL_SEC = 30
@@ -157,12 +158,46 @@ def save_config(path: Path, config: Config) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def export_hotspots(config: Config) -> str:
-    """Export shared names only; credentials and personal ownership stay local."""
+def export_hotspots(config: Config, *, include_passwords: bool = False) -> str:
+    """Export names, SSIDs and optional passwords without personal ownership."""
+    rows = []
+    missing = []
+    for hotspot in config.hotspots:
+        row = {"name": hotspot.name, "ssid": hotspot.ssid}
+        if include_passwords:
+            if not hotspot.password:
+                missing.append(hotspot.name)
+            else:
+                row["password"] = hotspot.password
+        rows.append(row)
+    if missing:
+        raise ConfigError("下列熱點沒有可匯出的密碼：" + "、".join(missing)
+                          + "。請在設定填入密碼，或取消勾選「包含密碼」。")
     return json.dumps({
-        "version": 1,
-        "hotspots": [{"name": h.name, "ssid": h.ssid} for h in config.hotspots],
+        "version": 2 if include_passwords else 1,
+        "hotspots": rows,
     }, ensure_ascii=False, indent=2) + "\n"
+
+
+def resolve_export_passwords(config: Config, reader: Callable[[str], str | None]) -> Config:
+    """Resolve only missing passwords for registered networks without saving them."""
+    hotspots = []
+    missing = []
+    for hotspot in config.hotspots:
+        password = hotspot.password
+        if not password:
+            try:
+                password = reader(hotspot.ssid)
+            except (OSError, ValueError):
+                password = None
+        if not password:
+            missing.append(hotspot.name)
+        hotspots.append(Hotspot(hotspot.name, hotspot.ssid, password, hotspot.mine))
+    if missing:
+        raise ConfigError("無法取得下列熱點的密碼：" + "、".join(missing)
+                          + "。請編輯熱點並填入密碼，或取消勾選「包含密碼」。")
+    result = Config(hotspots, config.poll_interval_sec)
+    return parse_config(serialize_config(result))
 
 
 def import_hotspots(text: str, current: Config) -> Config:
@@ -171,8 +206,8 @@ def import_hotspots(text: str, current: Config) -> Config:
         data = json.loads(text)
     except ValueError as error:
         raise ConfigError("JSON 格式錯誤") from error
-    if not isinstance(data, dict) or data.get("version") != 1:
-        raise ConfigError("不支援的清單格式，請使用版本 1 的熱點 JSON")
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] not in (1, 2):
+        raise ConfigError("不支援的清單格式，請使用版本 1 或 2 的熱點 JSON")
     rows = data.get("hotspots")
     if not isinstance(rows, list):
         raise ConfigError("JSON 必須包含 hotspots 清單")
@@ -182,9 +217,15 @@ def import_hotspots(text: str, current: Config) -> Config:
         if not isinstance(row, dict) or not isinstance(row.get("ssid"), str):
             raise ConfigError("每個熱點必須包含 SSID 文字")
         old = local.get(row["ssid"])
+        password = old.password if old else None
+        if data["version"] == 2 and "password" in row:
+            incoming = row["password"]
+            if not isinstance(incoming, str) or not 8 <= len(incoming) <= 63:
+                raise ConfigError("匯入清單中的密碼必須是 8–63 字元")
+            password = incoming
         hotspots.append(Hotspot(
             name=row.get("name") or row["ssid"], ssid=row["ssid"],
-            password=old.password if old else None, mine=old.mine if old else False,
+            password=password, mine=old.mine if old else False,
         ))
     result = Config(hotspots, current.poll_interval_sec)
     return parse_config(serialize_config(result))

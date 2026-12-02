@@ -1,6 +1,8 @@
 """Native UI cases, each invoked in a separate process by test_settings_ui.py."""
 
 import tkinter as tk
+import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -85,6 +87,7 @@ def test_external_changes_are_preserved(window, monkeypatch):
 
 
 def test_import_export_through_settings_widgets(window, tmp_path, monkeypatch):
+    window.include_passwords.set(False)
     filename = tmp_path / "shared.json"
     monkeypatch.setattr(settings.filedialog, "asksaveasfilename", lambda **kwargs: str(filename))
     window._export()
@@ -98,3 +101,39 @@ def test_import_export_through_settings_widgets(window, tmp_path, monkeypatch):
     window._mark_mine()
     window._save()
     assert load_config(window.path).hotspots[0].mine
+
+
+def test_password_export_reads_saved_keys_and_keeps_sender_state(window, tmp_path, monkeypatch):
+    filename = tmp_path / "shared.json"
+    calls = []
+    closed = []
+    backend = SimpleNamespace(
+        get_saved_password=lambda ssid: calls.append(ssid) or "test-only-password",
+        close=lambda: closed.append(True),
+    )
+    monkeypatch.setattr(settings, "get_backend", lambda: backend)
+    monkeypatch.setattr(settings.filedialog, "asksaveasfilename", lambda **kwargs: str(filename))
+    window._export()
+    data = json.loads(filename.read_text(encoding="utf-8"))
+    assert data["version"] == 2
+    assert [row["password"] for row in data["hotspots"]] == ["test-only-password"] * 2
+    assert calls == ["Phone", "Other"] and closed == [True]
+    assert all(h.password is None for h in window.hotspots)
+    assert all(h.password is None for h in load_config(window.path).hotspots)
+
+
+def test_cancel_export_never_reads_saved_credentials(window, monkeypatch):
+    monkeypatch.setattr(settings.filedialog, "asksaveasfilename", lambda **kwargs: "")
+    monkeypatch.setattr(settings, "get_backend", lambda: pytest.fail("Cancelled export must not read credentials"))
+    window._export()
+
+
+def test_missing_password_does_not_write_partial_export(window, tmp_path, monkeypatch):
+    filename = tmp_path / "shared.json"
+    errors = []
+    backend = SimpleNamespace(get_saved_password=lambda ssid: None, close=lambda: None)
+    monkeypatch.setattr(settings, "get_backend", lambda: backend)
+    monkeypatch.setattr(settings.messagebox, "showerror", lambda *args, **kwargs: errors.append(args))
+    monkeypatch.setattr(settings.filedialog, "asksaveasfilename", lambda **kwargs: str(filename))
+    window._export()
+    assert errors and not filename.exists()

@@ -9,6 +9,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import time
+import xml.etree.ElementTree as ET
 from ctypes import POINTER, Structure, byref, c_ubyte, c_ulong, c_ushort, c_void_p, c_wchar, c_wchar_p
 from ctypes.wintypes import BOOL, DWORD, HANDLE
 from xml.sax.saxutils import escape
@@ -28,6 +29,7 @@ WLAN_INTF_OPCODE_CURRENT_CONNECTION = 7
 WLAN_INTERFACE_STATE_CONNECTED = 1
 WLAN_CONNECTION_MODE_PROFILE = 0
 DOT11_BSS_TYPE_INFRASTRUCTURE = 1
+WLAN_PROFILE_GET_PLAINTEXT_KEY = 4
 
 
 class GUID(Structure):
@@ -40,6 +42,14 @@ class WLAN_INTERFACE_INFO(Structure):
 
 class WLAN_INTERFACE_INFO_LIST(Structure):
     _fields_ = [("dwNumberOfItems", DWORD), ("dwIndex", DWORD), ("InterfaceInfo", WLAN_INTERFACE_INFO * 1)]
+
+
+class WLAN_PROFILE_INFO(Structure):
+    _fields_ = [("strProfileName", c_wchar * 256), ("dwFlags", DWORD)]
+
+
+class WLAN_PROFILE_INFO_LIST(Structure):
+    _fields_ = [("dwNumberOfItems", DWORD), ("dwIndex", DWORD), ("ProfileInfo", WLAN_PROFILE_INFO * 1)]
 
 
 class DOT11_SSID(Structure):
@@ -163,16 +173,94 @@ def _check(rc: int, what: str) -> None:
         raise WlanError(rc, f"{what} failed: {ctypes.FormatError(rc)} (code {rc})")
 
 
+def profile_password(xml: str) -> str | None:
+    """Return a clear shared key, rejecting encrypted or unsupported key material."""
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        raise ValueError("Windows WiFi 設定格式錯誤") from None
+    shared = root.find(".//{*}sharedKey")
+    if shared is None:
+        return None
+    if shared.findtext("{*}protected") != "false":
+        raise PermissionError("Windows 不允許讀取此熱點密碼，請在設定手動填入")
+    key = shared.findtext("{*}keyMaterial")
+    if shared.findtext("{*}keyType") != "passPhrase" or not key or not 8 <= len(key) <= 63:
+        raise ValueError("此網路的密碼格式目前不支援匯出")
+    return key
+
+
 class WindowsWifiBackend:
     def __init__(self) -> None:
         self._api = ctypes.WinDLL("wlanapi.dll")
+        self._api.WlanGetProfile.argtypes = [
+            HANDLE, POINTER(GUID), c_wchar_p, c_void_p,
+            POINTER(c_void_p), POINTER(DWORD), POINTER(DWORD),
+        ]
+        self._api.WlanGetProfile.restype = DWORD
         self._handle = HANDLE()
         negotiated = DWORD()
         _check(
             self._api.WlanOpenHandle(WLAN_CLIENT_VERSION_VISTA, None, byref(negotiated), byref(self._handle)),
             "WlanOpenHandle",
         )
-        self._guid = self._first_interface_guid()
+        try:
+            self._guid = self._first_interface_guid()
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        if self._handle:
+            self._api.WlanCloseHandle(self._handle, None)
+            self._handle = HANDLE()
+
+    def _profile_names(self) -> list[str]:
+        profiles = POINTER(WLAN_PROFILE_INFO_LIST)()
+        _check(self._api.WlanGetProfileList(
+            self._handle, byref(self._guid), None, byref(profiles)
+        ), "WlanGetProfileList")
+        try:
+            count = profiles.contents.dwNumberOfItems
+            items = ctypes.cast(profiles.contents.ProfileInfo, POINTER(WLAN_PROFILE_INFO * count)).contents
+            return [str(item.strProfileName) for item in items]
+        finally:
+            self._api.WlanFreeMemory(profiles)
+
+    def _read_profile(self, name: str, *, plaintext: bool = False) -> str:
+        xml = c_void_p()
+        flags = DWORD(WLAN_PROFILE_GET_PLAINTEXT_KEY if plaintext else 0)
+        access = DWORD()
+        _check(self._api.WlanGetProfile(
+            self._handle, byref(self._guid), name, None,
+            byref(xml), byref(flags), byref(access),
+        ), "WlanGetProfile")
+        try:
+            return ctypes.wstring_at(xml)
+        finally:
+            self._api.WlanFreeMemory(xml)
+
+    def get_saved_password(self, ssid: str) -> str | None:
+        names = self._profile_names()
+        if ssid in names:
+            names.remove(ssid)
+            names.insert(0, ssid)
+        for name in names:
+            try:
+                root = ET.fromstring(self._read_profile(name))
+            except (OSError, ET.ParseError):
+                continue
+            encoded = root.findtext(".//{*}SSID/{*}hex")
+            if encoded:
+                try:
+                    matches = bytes.fromhex(encoded) == ssid.encode("utf-8")
+                except ValueError:
+                    matches = False
+            else:
+                matches = root.findtext(".//{*}SSID/{*}name") == ssid
+            if matches:
+                return profile_password(self._read_profile(name, plaintext=True))
+        return None
 
     def _first_interface_guid(self) -> GUID:
         plist = POINTER(WLAN_INTERFACE_INFO_LIST)()
